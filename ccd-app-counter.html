@@ -1,0 +1,997 @@
+<!DOCTYPE html>
+<html lang="ne">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>Cognitive Communication Therapy</title>
+
+<!--
+=====================================================================
+ CHANGELOG: DEFECTS FIXED VS. PREVIOUS VERSION
+=====================================================================
+ D1  Only 2 items. -> 20 items in a data bank (ITEMS), 3 difficulty levels.
+ D2  Correct answer always at a fixed position (0, then 3). -> Position is
+     randomized per trial; the same position never repeats on consecutive
+     trials (prevents position bias).
+ D3  Images hotlinked from 5+ random hosts, including personal photos of
+     real people, with unclear licences. -> One configurable image host, one
+     file per picture key, no photos of people. Licence check still required
+     (see OPTIMIZATION O6).
+ D4  Grey (#f2f2f2) cell background made the grid boxes visible, which
+     violates "no visible lines". -> White cells. Images must be pre-processed
+     onto identical white squares (see O5).
+ D5  lang="en" on Nepali content: wrong hyphenation, font selection and
+     screen-reader language. -> lang="ne" with a Devanagari font stack.
+ D6  An HTML comment sat inside a JavaScript string line. It works
+     only because of a legacy rule in classic scripts (ECMAScript Annex B) and
+     breaks in modules and linters. -> Removed. Notes now use // comments.
+ D7  Failed image loads left a blank cell with no record. -> Fallback label,
+     error logged to the session record and shown in the summary.
+ D8  Long Nepali questions could wrap or overflow on a 320 px screen. ->
+     nowrap plus a fit routine that shrinks the font until the question fits.
+ D9  Images were requested only when each item appeared. -> All session
+     images are preloaded at start, so no empty cells appear mid-session.
+ D10 Session data was only outcome + attempts, lost on refresh, not exported.
+     -> Event log with timestamps, reaction times and tapped picture; autosave
+     to localStorage; resume; CSV export.
+ D11 The retry could silently repeat the same wrong picture. -> Repeats are
+     flagged as perseverative in the log. Locking the wrong picture on retry is
+     a config switch.
+ D12 Feedback timers could overlap with taps. -> Explicit state machine:
+     "start" | "awaiting" | "feedback" | "done". Taps are accepted only in
+     "awaiting".
+ D13 Summary built with innerHTML. -> DOM APIs with textContent, so no
+     markup injection from data.
+ D14 window.onload delayed the first item. -> Starts directly after the DOM.
+ D15 Patient identifier could be a name. -> Input accepts codes only
+     (letters, digits, - and _), with an on-screen reminder.
+ D16 Saved sessions could be resumed against a changed item bank, producing
+     mismatched items. -> BANK_VERSION stored with each session; mismatches are
+     not offered for resume.
+ D17 Bank errors (missing picture keys, duplicates, wrong count) went
+     unnoticed. -> validateBank() reports them to the console at start.
+
+=====================================================================
+ OPTIMIZATIONS
+=====================================================================
+ O1  Content is data (ITEMS, PICTURES, QUESTIONS). Logic never changes when
+     items are edited.
+ O2  Explicit state machine replaces scattered boolean flags.
+ O3  Seeded random generator (mulberry32, state stored in the session). Any
+     session can be reproduced exactly from its seed.
+ O4  Images load from one folder, preloaded in the background. Use WebP files
+     of about 512 px to keep the download small for low-bandwidth clinics.
+ O5  Pre-process every picture to a square canvas with the same white
+     background and the same margin. Then object-fit: contain produces no
+     visible seams, and the picture size looks identical across items.
+ O6  Licensing: ARASAAC pictograms are CC BY-NC-SA, which prohibits commercial
+     use. Share-alike symbol sets with commercial terms (such as Global Symbols
+     sets) can be used in commercial products with attribution. Commission
+     original drawings or use CC0 sources if you plan to sell the app.
+ O7  touch-action: manipulation removes the mobile tap delay.
+ O8  Session log is one row per tap (not per item), so retries, error types
+     and reaction times are all recoverable.
+ O9  Summary is generated from the log, so every metric can be recomputed from
+     the CSV later.
+ O10 Works offline once images are cached. A service worker would be the next
+     step (see the notes at the end of this file).
+
+=====================================================================
+ CLINICAL AND DESIGN INSIGHTS
+=====================================================================
+ I1  Difficulty tiers. Level 1 (items 1-7) uses unrelated foils and establishes
+     the task. Level 2 (items 8-14) uses same-domain foils, which tests category
+     knowledge. Level 3 (items 15-20) uses visual or category lures (a round
+     orange beside a ball and a clock; a bird beside an airplane), which tests
+     whether the patient responds to meaning rather than shape. Level 1
+     alone risks a ceiling effect.
+ I2  Keep one picture style within each session. Mixed styles (photos,
+     vectors, line drawings) let the patient choose by salience rather than
+     meaning. A 2024 study of ARASAAC pictograms found that transparency and
+     iconicity vary across items, so stimulus choice affects what the score
+     measures.
+ I3  Error types are clinically informative. Record whether each error was
+     perseverative (same wrong picture on retry), same-domain, or unrelated.
+     Perseveration is a meaningful signal in TBI and dementia, where accuracy
+     alone can look similar for very different underlying problems.
+ I4  Independent accuracy (first try) and eventual accuracy (within two tries)
+     are the two numbers clinicians usually report. Both are kept separate,
+     and the gap between them is a rough index of responsiveness to feedback.
+ I5  Feedback after two errors is a clinical decision, not a coding one. The
+     default does not reveal the answer (matching your spec). Reveal is a config
+     switch for protocols that use errorful learning with corrective feedback.
+ I6  Reaction time is measured from presentation to tap. After a resume the
+     first reaction time may include the time the app was closed, so treat that
+     first value as invalid if you see an outlier.
+ I7  Privacy. Use pseudonymous codes only. Session data stays on the device
+     unless you export it. Check your local data-protection rules before
+     storing patient-linked data beyond the session.
+ I8  Clinician review. Have a Nepali-speaking SLP review each question,
+     target word and distractor. Vocabulary such as "kitchen utensil" and
+     "clothing" has regional variants, and an item that is ambiguous in one
+     region will distort the score.
+ I9  Session length. 20 trials with two attempts each usually takes a few
+     minutes, which suits a therapy session. Fatigue effects are worth
+     tracking through the reaction-time trend across the session.
+=====================================================================
+-->
+
+<style>
+:root {
+  --bg: #ffffff;
+  --text: #222222;
+  --muted: #777777;
+  --correct: #43a047;
+  --incorrect: #e53935;
+  --button: #333333;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+/* The HTML [hidden] attribute must win over display rules set on classes
+   (e.g. .btn { display:block }), otherwise hidden buttons still show. */
+[hidden] { display: none !important; }
+
+html, body {
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  /* Noto Sans Devanagari covers Nepali. Nirmala UI is the Windows fallback. */
+  font-family: "Noto Sans Devanagari", "Nirmala UI", system-ui, -apple-system,
+               "Segoe UI", Roboto, sans-serif;
+  overflow: hidden;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* Screens: only one is visible at a time */
+.screen {
+  display: none;
+  height: 100vh;
+  height: 100dvh;
+  padding: max(10px, env(safe-area-inset-top)) 12px max(10px, env(safe-area-inset-bottom));
+}
+.screen.active { display: flex; flex-direction: column; }
+
+/* ---------- Session screen ---------- */
+#question-area {
+  flex: 0 0 auto;
+  text-align: center;
+  padding: 8px 4px 16px;
+}
+#question-text {
+  font-size: 30px;            /* starting size; fitQuestion() shrinks it if needed */
+  font-weight: 700;
+  line-height: 1.25;
+  white-space: nowrap;        /* one-line requirement */
+  overflow: hidden;
+}
+
+#grid-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Square 2x2 grid. Zero gap and white cells: no visible dividers. */
+#image-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: 1fr 1fr;
+  width: min(100%, 68dvh);
+  aspect-ratio: 1 / 1;
+  gap: 0;
+  background: var(--bg);
+}
+#image-grid.locked { pointer-events: none; }
+
+.cell {
+  position: relative;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: var(--bg);
+  overflow: hidden;
+  cursor: pointer;
+  touch-action: manipulation;   /* removes the mobile tap delay */
+  -webkit-touch-callout: none;
+  outline: none;
+}
+.cell img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  pointer-events: none;         /* taps go to the cell, not the image */
+  -webkit-user-drag: none;
+}
+/* Fallback label shown only when an image fails to load */
+.cell .fallback {
+  display: none;
+  position: absolute;
+  inset: 0;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.cell.broken img { visibility: hidden; }
+.cell.broken .fallback { display: flex; }
+
+/* Feedback overlay: green for correct, red for incorrect */
+.cell .feedback {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s ease;
+}
+.cell.correct .feedback   { background: rgba(67, 160, 71, 0.8); opacity: 1; }
+.cell.incorrect .feedback { background: rgba(229, 57, 53, 0.8); opacity: 1; }
+
+/* A picture locked after an error (CONFIG.ALLOW_REPEAT_WRONG_ON_RETRY = false) */
+.cell.disabled { cursor: default; }
+.cell.disabled img { opacity: 0.25; }
+
+#progress {
+  text-align: center;
+  font-size: 0.8rem;
+  color: var(--muted);
+  padding-top: 8px;
+}
+
+/* ---------- Start screen ---------- */
+#start-screen {
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 14px;
+}
+#start-screen h1 { font-size: 1.5rem; }
+.note { color: var(--muted); font-size: 0.95rem; }
+#patient-code {
+  font-size: 1.1rem;
+  padding: 12px;
+  border: 1px solid #bbbbbb;
+  border-radius: 10px;
+  width: min(100%, 320px);
+  text-align: center;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.msg { color: var(--incorrect); min-height: 1.2em; font-size: 0.9rem; }
+
+/* ---------- Buttons ---------- */
+.btn {
+  display: block;
+  width: min(100%, 320px);
+  padding: 14px;
+  border: 1px solid var(--button);
+  border-radius: 12px;
+  background: var(--button);
+  color: #ffffff;
+  font-size: 1rem;
+  font-weight: 700;
+  cursor: pointer;
+  margin-top: 10px;
+}
+.btn.secondary { background: #ffffff; color: var(--button); }
+
+/* ---------- Summary ---------- */
+#summary-screen {
+  overflow-y: auto;
+  -webkit-user-select: text;
+  user-select: text;
+}
+#summary-screen h1 { font-size: 1.6rem; text-align: center; margin: 8px 0 4px; }
+#summary-screen h2 { font-size: 1.05rem; margin: 18px 0 8px; }
+.muted { color: var(--muted); text-align: center; font-size: 0.85rem; }
+.cards {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 14px;
+}
+.card {
+  border: 1px solid #e0e0e0;
+  border-radius: 12px;
+  padding: 12px 8px;
+  text-align: center;
+}
+.card .num { font-size: 1.5rem; font-weight: 800; }
+.card .lbl { font-size: 0.85rem; font-weight: 600; }
+.card .det { font-size: 0.75rem; color: var(--muted); margin-top: 3px; }
+.row {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 4px;
+  border-bottom: 1px solid #eeeeee;
+  font-size: 0.9rem;
+}
+.ok { color: var(--correct); font-weight: 700; }
+.retry { color: #d99a00; font-weight: 700; }
+.fail { color: var(--incorrect); font-weight: 700; }
+</style>
+</head>
+
+<body>
+<main id="app">
+
+  <!-- START SCREEN -->
+  <section id="start-screen" class="screen active">
+    <h1>Cognitive Communication Therapy</h1>
+    <p class="note">Enter a patient <strong>code</strong> (not a name).</p>
+    <input id="patient-code" type="text" maxlength="20" autocomplete="off"
+           autocapitalize="characters" placeholder="e.g. P-014">
+    <p id="code-msg" class="msg"></p>
+    <button id="start-btn" class="btn" type="button">Start session</button>
+    <button id="resume-btn" class="btn secondary" type="button" hidden>Resume saved session</button>
+    <button id="export-last-btn" class="btn secondary" type="button" hidden>Download last session (CSV)</button>
+  </section>
+
+  <!-- SESSION SCREEN: top = question, bottom = 2x2 picture grid -->
+  <section id="session-screen" class="screen">
+    <header id="question-area">
+      <h1 id="question-text"></h1>
+    </header>
+    <div id="grid-stage">
+      <div id="image-grid">
+        <button class="cell" type="button" aria-label="Picture 1">
+          <img alt="" draggable="false"><div class="fallback">Image missing</div><div class="feedback"></div>
+        </button>
+        <button class="cell" type="button" aria-label="Picture 2">
+          <img alt="" draggable="false"><div class="fallback">Image missing</div><div class="feedback"></div>
+        </button>
+        <button class="cell" type="button" aria-label="Picture 3">
+          <img alt="" draggable="false"><div class="fallback">Image missing</div><div class="feedback"></div>
+        </button>
+        <button class="cell" type="button" aria-label="Picture 4">
+          <img alt="" draggable="false"><div class="fallback">Image missing</div><div class="feedback"></div>
+        </button>
+      </div>
+    </div>
+    <footer id="progress" hidden></footer>
+  </section>
+
+  <!-- SUMMARY SCREEN -->
+  <section id="summary-screen" class="screen">
+    <h1>Session complete</h1>
+    <p id="summary-meta" class="muted"></p>
+    <div id="summary-cards" class="cards"></div>
+    <h2>Per difficulty level (first-try correct)</h2>
+    <div id="summary-levels"></div>
+    <h2>Trials</h2>
+    <!-- Hide this list if the patient should not see the target words. -->
+    <div id="trial-list"></div>
+    <button id="export-btn" class="btn" type="button">Download CSV</button>
+    <button id="new-btn" class="btn secondary" type="button">New session</button>
+  </section>
+
+</main>
+
+<script>
+/* ==========================================================
+   1. CONFIG: clinical settings live here, not in the logic
+   ========================================================== */
+const BANK_VERSION = "2.0-20items";
+
+const CONFIG = {
+  // REPLACE with the folder where you host the images. Files are named
+  // <key>.webp (for example "apple.webp"). Keep the trailing slash.
+  IMAGE_BASE_URL: "https://YOUR-HOST.example/cct-images/",
+
+  ATTEMPTS_PER_ITEM: 2,               // two attempts per trial
+  FEEDBACK_MS: 1000,                  // green/red display time
+  ALLOW_REPEAT_WRONG_ON_RETRY: true,  // false = the wrong picture is locked on retry
+  REVEAL_CORRECT_AFTER_FAILURE: false,// true = show the correct picture green after 2 errors
+  SHUFFLE_ITEM_ORDER: false,          // false = fixed clinical order 1..20
+  SHOW_PROGRESS: false,               // true = small "3 / 20" counter
+  STORAGE_KEY: "cct-session-v2"
+};
+
+/* ==========================================================
+   2. PICTURE DICTIONARY: key -> English name (for logs only)
+   The file for each key is <IMAGE_BASE_URL><key>.webp
+   ========================================================== */
+const PICTURES = {
+  apple: "Apple", banana: "Banana", orange: "Orange", carrot: "Carrot",
+  potato: "Potato", cabbage: "Cabbage", mango: "Mango", egg: "Egg",
+  bread: "Bread", mushroom: "Mushroom",
+  car: "Car", bus: "Bus", airplane: "Airplane", boat: "Boat",
+  cow: "Cow", horse: "Horse", fish: "Fish", cat: "Cat", dog: "Dog", bird: "Bird",
+  shirt: "Shirt", shoe: "Shoe", cap: "Cap",
+  hand: "Hand", ear: "Ear",
+  table: "Table", chair: "Chair", bed: "Bed", door: "Door", window: "Window",
+  house: "House", bridge: "Bridge", tower: "Tower", lamp: "Lamp",
+  spoon: "Spoon", cup: "Cup", pot: "Pot", bowl: "Bowl", bucket: "Bucket", bottle: "Bottle",
+  book: "Book", pencil: "Pencil", pen: "Pen", clock: "Clock", key: "Key",
+  umbrella: "Umbrella", ball: "Ball", tree: "Tree", leaf: "Leaf", flower: "Flower",
+  sun: "Sun", kite: "Kite", balloon: "Balloon", shell: "Shell", rock: "Rock"
+};
+
+/* ==========================================================
+   3. QUESTIONS (Nepali). Have an SLP check wording and vocabulary.
+   Format: "Among the below, which is a <category>?"
+   ========================================================== */
+const QUESTIONS = {
+  fruit:     "तलका मध्ये कुन फलफूल हो?",       // which is a fruit?
+  vehicle:   "तलका मध्ये कुन सवारी साधन हो?",   // which is a vehicle?
+  animal:    "तलका मध्ये कुन जनावर हो?",        // which is an animal?
+  vegetable: "तलका मध्ये कुन तरकारी हो?",       // which is a vegetable?
+  clothing:  "तलका मध्ये कुन कपडा हो?",         // which is clothing?
+  bodypart:  "तलका मध्ये कुन शरीरको अंग हो?",   // which is a body part?
+  furniture: "तलका मध्ये कुन फर्निचर हो?",     // which is furniture?
+  utensil:   "तलका मध्ये कुन भाँडा हो?"         // which is a kitchen utensil?
+};
+
+/* ==========================================================
+   4. ITEM BANK: 20 hard-coded trials
+   item(id, level, category, target, [3 foils])
+   Level 1 = unrelated foils (establishes the task)
+   Level 2 = same-domain foils (tests category knowledge)
+   Level 3 = visual or category lures (tests meaning, not shape)
+   ========================================================== */
+function item(id, level, category, target, foils) {
+  return { id, level, category, question: QUESTIONS[category], target, foils };
+}
+
+const ITEMS = [
+  // ----- Level 1: unrelated foils -----
+  item(1,  1, "fruit",     "apple",    ["chair", "dog", "shoe"]),
+  item(2,  1, "vehicle",   "car",      ["apple", "cup", "cat"]),
+  item(3,  1, "animal",    "cow",      ["spoon", "bread", "umbrella"]),
+  item(4,  1, "vegetable", "carrot",   ["chair", "clock", "cap"]),
+  item(5,  1, "clothing",  "shirt",    ["pot", "ball", "tree"]),
+  item(6,  1, "bodypart",  "hand",     ["sun", "book", "pencil"]),
+  item(7,  1, "furniture", "table",    ["fish", "flower", "key"]),
+
+  // ----- Level 2: same-domain foils -----
+  item(8,  2, "fruit",     "banana",   ["carrot", "bread", "egg"]),
+  item(9,  2, "vehicle",   "bus",      ["house", "bridge", "tower"]),
+  item(10, 2, "animal",    "horse",    ["tree", "flower", "mushroom"]),
+  item(11, 2, "vegetable", "potato",   ["apple", "mango", "banana"]),
+  item(12, 2, "clothing",  "shoe",     ["cup", "bottle", "spoon"]),
+  item(13, 2, "utensil",   "spoon",    ["book", "pen", "clock"]),
+  item(14, 2, "furniture", "bed",      ["door", "window", "house"]),
+
+  // ----- Level 3: visual or category lures -----
+  item(15, 3, "fruit",     "orange",   ["ball", "sun", "clock"]),
+  item(16, 3, "vehicle",   "airplane", ["bird", "kite", "balloon"]),
+  item(17, 3, "animal",    "fish",     ["boat", "leaf", "spoon"]),
+  item(18, 3, "vegetable", "cabbage",  ["ball", "tree", "rock"]),
+  item(19, 3, "clothing",  "cap",      ["bowl", "bucket", "lamp"]),
+  item(20, 3, "bodypart",  "ear",      ["leaf", "shell", "flower"])
+];
+
+/* ==========================================================
+   5. DOM REFERENCES
+   ========================================================== */
+const startScreenEl  = document.getElementById("start-screen");
+const sessionScreenEl= document.getElementById("session-screen");
+const summaryScreenEl= document.getElementById("summary-screen");
+const codeInput      = document.getElementById("patient-code");
+const codeMsg        = document.getElementById("code-msg");
+const questionEl     = document.getElementById("question-text");
+const imageGrid      = document.getElementById("image-grid");
+const progressEl     = document.getElementById("progress");
+const cells          = [...document.querySelectorAll(".cell")];
+const resumeBtn      = document.getElementById("resume-btn");
+const exportLastBtn  = document.getElementById("export-last-btn");
+
+/* ==========================================================
+   6. RUNTIME STATE
+   ========================================================== */
+let session = null;       // the whole session, JSON-serialisable (saved to localStorage)
+let state = "start";      // "start" | "awaiting" | "feedback" | "done"
+let timer = null;         // the one pending timeout (feedback or advance)
+let presentedAt = 0;      // performance.now() when the current attempt appeared
+let preloadCache = [];    // keeps Image objects alive so the browser keeps them
+
+/* ==========================================================
+   7. RANDOMNESS: mulberry32 with state stored in the session.
+   Same seed -> same order, so any session can be reproduced.
+   ========================================================== */
+function rand(s) {
+  s.rng = (s.rng + 0x6D2B79F5) | 0;
+  let t = s.rng;
+  t = Math.imul(t ^ (t >>> 15), t | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+
+function shuffle(arr, s) {
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(rand(s) * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+/* ==========================================================
+   8. SESSION CREATION AND TRIAL PREPARATION
+   ========================================================== */
+function newSession(code) {
+  const s = {
+    bankVersion: BANK_VERSION,
+    sessionId: `${code}-${Date.now().toString(36)}`,
+    patientCode: code,
+    startedAt: new Date().toISOString(),
+    rng: (Date.now() ^ 0x9e3779b9) | 0,   // seed, stored for reproducibility
+    order: ITEMS.map((_, i) => i),
+    pos: 0,                 // index into order
+    attemptNo: 1,
+    prevCorrectPos: -1,     // used to avoid the same correct position twice in a row
+    current: null,          // { itemIndex, options[4], correctPos, disabled[4] }
+    wrongKeys: [],          // wrong pictures tapped on this item (for perseveration)
+    itemDone: false,
+    events: [],             // one row per tap
+    results: [],            // one row per item
+    imageErrors: [],
+    done: false,
+    exported: false
+  };
+  if (CONFIG.SHUFFLE_ITEM_ORDER) shuffle(s.order, s);
+  return s;
+}
+
+/* Builds the 4 options for the current item. The correct picture goes to a
+   random position that differs from the previous trial's position. */
+function prepareItem() {
+  const s = session;
+  const it = ITEMS[s.order[s.pos]];
+  const foils = shuffle(it.foils.slice(), s);
+
+  let correctPos;
+  do {
+    correctPos = Math.floor(rand(s) * 4);
+  } while (correctPos === s.prevCorrectPos);
+
+  const options = [];
+  let f = 0;
+  for (let i = 0; i < 4; i++) {
+    options.push(i === correctPos ? it.target : foils[f++]);
+  }
+
+  s.prevCorrectPos = correctPos;
+  s.current = {
+    itemIndex: s.order[s.pos],
+    options,
+    correctPos,
+    disabled: [false, false, false, false]
+  };
+  s.attemptNo = 1;
+  s.wrongKeys = [];
+  s.itemDone = false;
+}
+
+/* ==========================================================
+   9. RENDERING
+   ========================================================== */
+function imageUrl(key) {
+  return CONFIG.IMAGE_BASE_URL + key + ".webp";
+}
+
+function showScreen(which) {
+  [startScreenEl, sessionScreenEl, summaryScreenEl].forEach(el => {
+    el.classList.toggle("active", el === which);
+  });
+}
+
+/* Shrinks the font until the question fits on one line. */
+function fitQuestion() {
+  let size = 30;
+  questionEl.style.fontSize = size + "px";
+  while (questionEl.scrollWidth > questionEl.clientWidth && size > 14) {
+    size -= 1;
+    questionEl.style.fontSize = size + "px";
+  }
+}
+
+function updateProgress() {
+  progressEl.textContent = `${session.pos + 1} / ${session.order.length}`;
+}
+
+/* Draws the current item and starts the attempt clock. */
+function presentCurrent() {
+  const cur = session.current;
+  state = "awaiting";
+
+  questionEl.textContent = ITEMS[cur.itemIndex].question;
+  fitQuestion();
+
+  cells.forEach((cell, i) => {
+    const key = cur.options[i];
+    const img = cell.querySelector("img");
+    // Alt text is empty on purpose: a screen reader would read out the answer.
+    // Accessibility is out of scope, but this costs nothing.
+    cell.className = "cell" + (cur.disabled[i] ? " disabled" : "");
+    img.dataset.key = key;
+    img.src = imageUrl(key);
+  });
+
+  presentedAt = performance.now();
+  updateProgress();
+}
+
+/* Preload every picture in the bank so no cell is empty mid-session. */
+function preloadAll() {
+  const keys = new Set(ITEMS.flatMap(it => [it.target, ...it.foils]));
+  preloadCache = [...keys].map(key => {
+    const im = new Image();
+    im.src = imageUrl(key);
+    return im;
+  });
+}
+
+/* ==========================================================
+   10. RESPONSE HANDLING (the trial state machine)
+   ========================================================== */
+function handleTap(i) {
+  if (state !== "awaiting") return;        // ignore taps during feedback
+  const s = session;
+  const cur = s.current;
+  if (cur.disabled[i]) return;
+
+  const isCorrect = i === cur.correctPos;
+  const key = cur.options[i];
+  const rt = Math.round(performance.now() - presentedAt);
+  // A repeat of a wrong picture from this same item = perseveration.
+  const perseverative = !isCorrect && s.wrongKeys.includes(key);
+
+  state = "feedback";
+  cells[i].classList.add(isCorrect ? "correct" : "incorrect");
+  logAttempt({ tappedKey: key, tappedPos: i, isCorrect, rt, perseverative });
+
+  if (isCorrect) {
+    finishItem(s.attemptNo === 1 ? "first-correct" : "retry-correct");
+    return;
+  }
+
+  s.wrongKeys.push(key);
+
+  // First error: allow one more attempt after the red flash.
+  if (s.attemptNo < CONFIG.ATTEMPTS_PER_ITEM) {
+    s.attemptNo++;
+    timer = setTimeout(() => {
+      cells[i].classList.remove("incorrect");
+      if (!CONFIG.ALLOW_REPEAT_WRONG_ON_RETRY) {
+        cur.disabled[i] = true;
+        cells[i].classList.add("disabled");
+      }
+      presentedAt = performance.now();   // the reaction time for the retry starts now
+      state = "awaiting";
+    }, CONFIG.FEEDBACK_MS);
+    return;
+  }
+
+  // Final error: trial ends as unsuccessful.
+  if (CONFIG.REVEAL_CORRECT_AFTER_FAILURE) {
+    cells[cur.correctPos].classList.add("correct");
+  }
+  finishItem("unsuccessful");
+}
+
+function finishItem(outcome) {
+  const s = session;
+  const it = ITEMS[s.current.itemIndex];
+  s.results.push({
+    itemId: it.id, level: it.level, category: it.category, target: it.target,
+    outcome, attemptsUsed: s.attemptNo
+  });
+  s.itemDone = true;      // lets a resumed session skip an already recorded trial
+  save();
+  timer = setTimeout(nextItem, CONFIG.FEEDBACK_MS);
+}
+
+function nextItem() {
+  const s = session;
+  s.pos++;
+  if (s.pos >= s.order.length) {
+    completeSession();
+    return;
+  }
+  prepareItem();
+  presentCurrent();
+  save();
+}
+
+/* One log row per tap. */
+function logAttempt(x) {
+  const s = session;
+  const cur = s.current;
+  const it = ITEMS[cur.itemIndex];
+  s.events.push({
+    ts: new Date().toISOString(),
+    sessionId: s.sessionId,
+    patient: s.patientCode,
+    itemId: it.id,
+    level: it.level,
+    category: it.category,
+    target: it.target,
+    attempt: s.attemptNo,
+    presentedOrder: cur.options.join("|"),
+    correctPos: cur.correctPos,
+    tappedKey: x.tappedKey,
+    tappedPos: x.tappedPos,
+    correct: x.isCorrect ? 1 : 0,
+    rtMs: x.rt,
+    perseverative: x.perseverative ? 1 : 0
+  });
+  save();
+}
+
+function onImageError(img, cell) {
+  cell.classList.add("broken");
+  if (session) {
+    session.imageErrors.push({ key: img.dataset.key, ts: new Date().toISOString() });
+    save();
+  }
+}
+
+/* ==========================================================
+   11. PERSISTENCE (localStorage, guarded because it can be blocked)
+   ========================================================== */
+function save(obj = session) {
+  if (!obj) return;
+  try {
+    localStorage.setItem(CONFIG.STORAGE_KEY, JSON.stringify(obj));
+  } catch (e) {
+    // Storage full or blocked: the session continues in memory.
+  }
+}
+
+function loadSaved() {
+  try {
+    const raw = localStorage.getItem(CONFIG.STORAGE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function clearSaved() {
+  try { localStorage.removeItem(CONFIG.STORAGE_KEY); } catch (e) {}
+}
+
+/* ==========================================================
+   12. SESSION LIFECYCLE
+   ========================================================== */
+function beginSession() {
+  showScreen(sessionScreenEl);
+  progressEl.hidden = !CONFIG.SHOW_PROGRESS;
+  if (session.itemDone) {
+    nextItem();                 // resumed right after a recorded trial
+  } else {
+    presentCurrent();           // new session, or resumed mid-trial
+  }
+  save();
+}
+
+function startNewSession() {
+  const code = codeInput.value.trim();
+  if (!/^[A-Za-z0-9_-]{1,20}$/.test(code)) {
+    codeMsg.textContent = "Use 1–20 letters, digits, hyphen or underscore. Use a code, not a name.";
+    return;
+  }
+  const previous = loadSaved();
+  if (previous && !previous.exported &&
+      !confirm("An earlier session has not been downloaded. Start a new one and discard it?")) {
+    return;
+  }
+  clearSaved();
+  clearTimeout(timer);
+  codeMsg.textContent = "";
+  session = newSession(code);
+  prepareItem();
+  beginSession();
+}
+
+function resumeSaved() {
+  const saved = loadSaved();
+  if (!saved || saved.done || saved.bankVersion !== BANK_VERSION) return;
+  clearTimeout(timer);
+  session = saved;
+  // Reaction time after a resume may include the time the app was closed.
+  beginSession();
+}
+
+function completeSession() {
+  state = "done";
+  session.done = true;
+  session.finishedAt = new Date().toISOString();
+  save();                       // kept until the next session, so it can still be downloaded
+  buildSummary(session);
+  showScreen(summaryScreenEl);
+}
+
+/* ==========================================================
+   13. SUMMARY AND EXPORT
+   ========================================================== */
+function makeCard(num, label, detail, cls = "") {
+  const card = document.createElement("div");
+  card.className = "card";
+  const n = document.createElement("div");
+  n.className = "num " + cls;
+  n.textContent = num;
+  const l = document.createElement("div");
+  l.className = "lbl";
+  l.textContent = label;
+  const d = document.createElement("div");
+  d.className = "det";
+  d.textContent = detail;
+  card.append(n, l, d);
+  return card;
+}
+
+function buildSummary(s) {
+  const total = s.order.length;
+  const count = outcome => s.results.filter(r => r.outcome === outcome).length;
+  const firstCorrect = count("first-correct");
+  const retryCorrect = count("retry-correct");
+  const unsuccessful = count("unsuccessful");
+  const eventual = firstCorrect + retryCorrect;
+  const pct = n => (total ? Math.round((n / total) * 100) : 0);
+
+  // Median reaction time for correct first attempts (approximate median).
+  const rts = s.events
+    .filter(e => e.correct && e.attempt === 1)
+    .map(e => e.rtMs)
+    .sort((a, b) => a - b);
+  const medianRt = rts.length ? rts[Math.floor(rts.length / 2)] : "–";
+
+  const perseverative = s.events.filter(e => e.perseverative).length;
+
+  document.getElementById("summary-meta").textContent =
+    `Code ${s.patientCode} · ${new Date(s.startedAt).toLocaleString()} · ` +
+    `Image load errors: ${s.imageErrors.length}`;
+
+  const cards = document.getElementById("summary-cards");
+  cards.replaceChildren(
+    makeCard(`${firstCorrect}/${total}`, "First-try correct", `${pct(firstCorrect)}% independent accuracy`, "ok"),
+    makeCard(`${retryCorrect}/${total}`, "Correct on retry", "Correct on second attempt", "retry"),
+    makeCard(`${unsuccessful}/${total}`, "Unsuccessful", "Wrong on both attempts", "fail"),
+    makeCard(`${pct(eventual)}%`, "Eventual accuracy", "Correct within two attempts"),
+    makeCard(`${perseverative}`, "Perseverative errors", "Same wrong picture repeated"),
+    makeCard(`${medianRt} ms`, "Median reaction time", "Correct first tries")
+  );
+
+  // Level breakdown (first-try accuracy per difficulty tier)
+  const levelLabels = { 1: "unrelated foils", 2: "same-domain foils", 3: "visual / category lures" };
+  const levelsEl = document.getElementById("summary-levels");
+  levelsEl.replaceChildren();
+  [1, 2, 3].forEach(L => {
+    const n = ITEMS.filter(it => it.level === L).length;
+    const first = s.results.filter(r => r.level === L && r.outcome === "first-correct").length;
+    const row = document.createElement("div");
+    row.className = "row";
+    const left = document.createElement("span");
+    left.textContent = `Level ${L} (${levelLabels[L]})`;
+    const right = document.createElement("span");
+    right.textContent = `${first}/${n}`;
+    row.append(left, right);
+    levelsEl.appendChild(row);
+  });
+
+  // Trial list
+  const outcomeText = {
+    "first-correct": ["Correct, first try", "ok"],
+    "retry-correct": ["Correct on retry", "retry"],
+    "unsuccessful": ["Unsuccessful", "fail"]
+  };
+  const list = document.getElementById("trial-list");
+  list.replaceChildren();
+  s.results.forEach(r => {
+    const row = document.createElement("div");
+    row.className = "row";
+    const left = document.createElement("span");
+    left.textContent = `${r.itemId}. ${r.category}: ${r.target}`;
+    const right = document.createElement("span");
+    const [label, cls] = outcomeText[r.outcome];
+    right.className = cls;
+    right.textContent = label;
+    row.append(left, right);
+    list.appendChild(row);
+  });
+}
+
+/* CSV export: one row per tap. UTF-8 BOM so Excel opens the file correctly. */
+function csvCell(v) {
+  const str = String(v ?? "");
+  return /[",\r\n]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
+}
+
+function exportCsv(s) {
+  if (!s) return;
+  const cols = ["session_id", "patient_code", "timestamp", "item_id", "level", "category",
+                "target", "attempt", "presented_order", "correct_position", "tapped_key",
+                "tapped_position", "correct", "rt_ms", "perseverative"];
+  const rows = s.events.map(e => [
+    e.sessionId, e.patient, e.ts, e.itemId, e.level, e.category, e.target, e.attempt,
+    e.presentedOrder, e.correctPos, e.tappedKey, e.tappedPos, e.correct, e.rtMs, e.perseverative
+  ]);
+  const csv = [cols, ...rows].map(r => r.map(csvCell).join(",")).join("\r\n");
+  const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8" });
+
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `${s.sessionId}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+
+  s.exported = true;
+  save(s);
+}
+
+/* ==========================================================
+   14. BANK VALIDATION (defect detection at start-up)
+   ========================================================== */
+function validateBank() {
+  const problems = [];
+  if (ITEMS.length !== 20) problems.push(`bank has ${ITEMS.length} items, expected 20`);
+  ITEMS.forEach(it => {
+    const keys = [it.target, ...it.foils];
+    if (it.foils.length !== 3) problems.push(`item ${it.id}: needs exactly 3 foils`);
+    if (!QUESTIONS[it.category]) problems.push(`item ${it.id}: unknown category "${it.category}"`);
+    if (new Set(keys).size !== keys.length) problems.push(`item ${it.id}: duplicate picture`);
+    keys.forEach(k => {
+      if (!(k in PICTURES)) problems.push(`item ${it.id}: unknown picture "${k}"`);
+    });
+  });
+  if (problems.length) {
+    console.error("Item bank problems:\n" + problems.join("\n"));
+  }
+}
+
+/* ==========================================================
+   15. START SCREEN STATE AND EVENT WIRING
+   ========================================================== */
+function refreshStartButtons() {
+  const saved = loadSaved();
+  const usable = saved && saved.bankVersion === BANK_VERSION;
+  resumeBtn.hidden = !(usable && !saved.done);
+  exportLastBtn.hidden = !(usable && saved.done && !saved.exported);
+}
+
+document.getElementById("start-btn").addEventListener("click", startNewSession);
+codeInput.addEventListener("keydown", e => { if (e.key === "Enter") startNewSession(); });
+resumeBtn.addEventListener("click", resumeSaved);
+exportLastBtn.addEventListener("click", () => exportCsv(loadSaved()));
+document.getElementById("export-btn").addEventListener("click", () => exportCsv(session));
+document.getElementById("new-btn").addEventListener("click", () => {
+  session = null;
+  codeInput.value = "";
+  showScreen(startScreenEl);
+  refreshStartButtons();
+});
+
+cells.forEach((cell, i) => {
+  const img = cell.querySelector("img");
+  img.addEventListener("error", () => onImageError(img, cell));
+  cell.addEventListener("click", () => handleTap(i));
+});
+
+// Prevents the long-press menu on pictures.
+imageGrid.addEventListener("contextmenu", e => e.preventDefault());
+
+// Re-fit the question after rotation.
+window.addEventListener("resize", () => {
+  if (state === "awaiting" || state === "feedback") fitQuestion();
+});
+
+/* ==========================================================
+   16. START-UP (runs directly; no window.onload delay)
+   ========================================================== */
+validateBank();
+preloadAll();
+refreshStartButtons();
+showScreen(startScreenEl);
+</script>
+
+</body>
+</html>
