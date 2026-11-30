@@ -380,9 +380,9 @@ html, body {
 const BANK_VERSION = "2.0-20items";
 
 const CONFIG = {
-  // REPLACE with the folder where you host the images. Files are named
-  // <key>.webp (for example "apple.webp"). Keep the trailing slash.
-  IMAGE_BASE_URL: "https://YOUR-HOST.example/cct-images/",
+  // REPLACE with the folder where you host the images.
+  IMAGE_BASE_URL: "https://cdn.jsdelivr.net/gh/pratik-bhandari/ccdtherapy@main/images/",
+  IMAGE_EXT: ".png",
 
   ATTEMPTS_PER_ITEM: 2,               // two attempts per trial
   FEEDBACK_MS: 1000,                  // green/red display time
@@ -395,7 +395,7 @@ const CONFIG = {
 
 /* ==========================================================
    2. PICTURE DICTIONARY: key -> English name (for logs only)
-   The file for each key is <IMAGE_BASE_URL><key>.webp
+   The file for each key is <IMAGE_BASE_URL><key>.<IMAGE_EXT>
    ========================================================== */
 const PICTURES = {
   apple: "Apple", banana: "Banana", orange: "Orange", carrot: "Carrot",
@@ -572,7 +572,7 @@ function prepareItem() {
    9. RENDERING
    ========================================================== */
 function imageUrl(key) {
-  return CONFIG.IMAGE_BASE_URL + key + ".webp";
+  return CONFIG.IMAGE_BASE_URL + key + CONFIG.IMAGE_EXT;
 }
 
 function showScreen(which) {
